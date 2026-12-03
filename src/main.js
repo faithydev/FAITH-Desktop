@@ -2,6 +2,8 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
+const http = require('node:http');
+const crypto = require('node:crypto');
 const {
   app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, nativeTheme, net, screen, session, shell, clipboard, desktopCapturer, ipcMain,
 } = require('electron');
@@ -281,11 +283,95 @@ function showOffline(failedUrl, reason) {
   mainWindow.loadFile(OFFLINE_PAGE, { query: { url: target, reason: reason || '' } });
 }
 
+/* ------------------------------------------------- sign-in in the browser */
+
+/** Providers that refuse to sign people in inside an app's own window ("Couldn't sign you in"). */
+const BROWSER_SIGN_IN = /^\/api\/v1\/auth\/oauth\/(google|apple)\/start$/;
+
+function browserSignInProvider(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const m = u.origin === config.origin ? BROWSER_SIGN_IN.exec(u.pathname) : null;
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+const SIGNED_IN_PAGE = `<!doctype html><html lang="uz"><head><meta charset="utf-8"><title>FAITH</title>
+<style>html,body{margin:0;height:100%;background:#000;color:#fff;font:16px/1.5 'Segoe UI',system-ui,sans-serif}
+body{display:grid;place-items:center;text-align:center}b{color:#00ff66}p{color:#aaa;margin:.4em 0 0}</style></head>
+<body><div><b>FAITH</b><h1 style="font-size:22px;margin:.4em 0 0">Kirish bajarildi</h1><p>Bu oynani yopib, FAITH ilovasiga qayting.</p></div></body></html>`;
+
+let browserSignIn = null; // the sign-in waiting for the browser's answer
+
+/**
+ * Sign-in with Google (or Apple) runs in the person's own browser. FAITH listens on a free port of
+ * this computer only; the site sends the browser back there with a one-time code, and FAITH trades
+ * that code, plus a secret that never left this app, for a session in its own window.
+ */
+function signInWithBrowser(provider) {
+  if (browserSignIn) browserSignIn.close();
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url || '/', 'http://127.0.0.1');
+    if (u.pathname !== '/faith-auth') {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const code = u.searchParams.get('code') || '';
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(SIGNED_IN_PAGE);
+    handle.close();
+    if (/^[\w-]{20,100}$/.test(code)) void redeemSignIn(code, verifier);
+  });
+  const timer = setTimeout(() => handle.close(), 10 * 60_000);
+  const handle = {
+    close: () => {
+      clearTimeout(timer);
+      server.close();
+      if (browserSignIn === handle) browserSignIn = null;
+    },
+  };
+  browserSignIn = handle;
+  server.on('error', () => handle.close());
+  server.listen(0, '127.0.0.1', () => {
+    const { port } = server.address();
+    openExternal(`${config.origin}/api/v1/auth/oauth/${provider}/start?desktop=${port}&challenge=${challenge}`);
+    notify('Brauzerda davom eting', 'Kirishni brauzerda yakunlang: keyin FAITH o‘zi ochiladi.');
+  });
+}
+
+async function redeemSignIn(code, verifier) {
+  if (!mainWindow) return;
+  showMain();
+  const wc = mainWindow.webContents;
+  try {
+    // The trade happens inside FAITH's own page, so the session lands in this window like any sign-in.
+    if (!isSameApp(wc.getURL())) await mainWindow.loadURL(new URL('/login', config.origin).toString());
+    const body = JSON.stringify(JSON.stringify({ code, verifier }));
+    const result = await wc.executeJavaScript(`fetch('/api/v1/auth/desktop/redeem', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: ${body} })
+      .then((r) => r.ok ? 'ok' : r.json().then((b) => (b && b.error && b.error.code) || 'failed', () => 'failed'), () => 'offline')`, true);
+    if (result === 'ok') await mainWindow.loadURL(START_URL);
+    else await mainWindow.loadURL(new URL(result === 'ACCOUNT_TEMP_BLOCKED' ? '/login?reason=blocked' : '/login', config.origin).toString());
+  } catch {
+    showOffline(START_URL, 'sign-in');
+  }
+}
+
 /* ----------------------------------------------- rules for every web page */
 
 app.on('web-contents-created', (_e, contents) => {
   const guard = (event, url, isMainFrame) => {
     if (isMainFrame === false) return; // frames inside a page follow the page's own CSP
+    const provider = browserSignInProvider(url);
+    if (provider) {
+      event.preventDefault();
+      signInWithBrowser(provider);
+      return;
+    }
     if (isInApp(url)) return;
     event.preventDefault();
     openExternal(url);
