@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Ekranni ulashish</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #000; color: #fff; font: 14px/1.4 'Segoe UI', system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; }
+  header { padding: 18px 22px 10px; }
+  h1 { margin: 0 0 12px; font-size: 18px; font-weight: 600; }
+  .tabs { display: flex; gap: 8px; }
+  .tabs button { background: #111; color: #bbb; border: 1px solid #222; border-radius: 999px; padding: 6px 14px; cursor: pointer; font: inherit; }
+  .tabs button[aria-selected="true"] { color: #000; background: #00ff66; border-color: #00ff66; font-weight: 600; }
+  main { flex: 1; overflow-y: auto; padding: 8px 22px 16px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; align-content: start; }
+  .item { background: #0b0b0b; border: 2px solid #1e1e1e; border-radius: 14px; padding: 8px; cursor: pointer; text-align: start; color: inherit; font: inherit; }
+  .item:hover, .item:focus-visible { border-color: #00ff66; outline: none; }
+  .item[aria-pressed="true"] { border-color: #00ff66; box-shadow: 0 0 22px -8px #00ff66; }
+  .item img { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #050505; border-radius: 8px; display: block; }
+  .item span { display: block; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #ddd; font-size: 13px; }
+  footer { display: flex; justify-content: flex-end; gap: 10px; padding: 12px 22px 18px; border-top: 1px solid #1a1a1a; }
+  footer button { border-radius: 999px; padding: 9px 20px; font: inherit; cursor: pointer; border: 1px solid #2a2a2a; background: #111; color: #fff; }
+  footer .go { background: #00ff66; color: #000; border-color: #00ff66; font-weight: 600; }
+  footer .go:disabled { opacity: .4; cursor: default; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Nimani ulashasiz?</h1>
+  <div class="tabs" role="tablist">
+    <button role="tab" id="t-screen" aria-selected="true">Butun ekran</button>
+    <button role="tab" id="t-window" aria-selected="false">Oyna</button>
+  </div>
+</header>
+<main id="grid"></main>
+<footer>
+  <button id="cancel">Bekor qilish</button>
+  <button id="go" class="go" disabled>Ulashish</button>
+</footer>
+<script>
+  let items = [];
+  let tab = 'screen';
+  let chosen = null;
+  const grid = document.getElementById('grid');
+  const go = document.getElementById('go');
+
+  function render() {
+    grid.textContent = '';
+    for (const it of items.filter((x) => (tab === 'screen') === x.screen)) {
+      const b = document.createElement('button');
+      b.className = 'item';
+      b.setAttribute('aria-pressed', String(chosen === it.id));
+      const img = document.createElement('img');
+      img.src = it.thumb;
+      img.alt = '';
+      const label = document.createElement('span');
+      label.textContent = it.name;
+      b.append(img, label);
+      b.addEventListener('click', () => { chosen = it.id; go.disabled = false; render(); });
+      b.addEventListener('dblclick', () => window.picker.choose(it.id));
+      grid.append(b);
+    }
+  }
+  function setTab(next) {
+    tab = next;
+    document.getElementById('t-screen').setAttribute('aria-selected', String(next === 'screen'));
+    document.getElementById('t-window').setAttribute('aria-selected', String(next === 'window'));
+    render();
+  }
+  document.getElementById('t-screen').addEventListener('click', () => setTab('screen'));
+  document.getElementById('t-window').addEventListener('click', () => setTab('window'));
+  document.getElementById('cancel').addEventListener('click', () => window.picker.choose(null));
+  go.addEventListener('click', () => { if (chosen) window.picker.choose(chosen); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') window.picker.choose(null); });
+  window.picker.onSources((list) => {
+    items = list;
+    if (!items.some((x) => x.screen)) setTab('window'); else render();
+  });
+</script>
+</body>
+</html>

@@ -3,7 +3,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const {
-  app, BrowserWindow, Menu, Notification, dialog, nativeTheme, screen, session, shell, clipboard,
+  app, BrowserWindow, Menu, Notification, dialog, nativeTheme, screen, session, shell, clipboard, desktopCapturer, ipcMain,
 } = require('electron');
 const { resolveConfig } = require('./config');
 
@@ -346,12 +346,14 @@ function setUpSession() {
   ses.setUserAgent(app.userAgentFallback);
   ses.setSpellCheckerEnabled(false);
 
-  const allowed = new Set(['clipboard-sanitized-write', 'fullscreen', 'notifications', 'pointerLock']);
+  // Camera, microphone and screen are for calls, voice rooms and broadcasts, and only for FAITH itself.
+  const allowed = new Set(['clipboard-sanitized-write', 'fullscreen', 'notifications', 'pointerLock', 'media', 'display-capture', 'speaker-selection']);
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
     const origin = details.requestingUrl || wc.getURL();
     callback(isSameApp(origin) && allowed.has(permission));
   });
   ses.setPermissionCheckHandler((_wc, permission, requestingOrigin) => isSameApp(requestingOrigin) && allowed.has(permission));
+  setUpScreenShare(ses);
 
   // Downloads (Excel exports, receipts, backups, purchased files): offer the Downloads folder, report when done.
   ses.on('will-download', (_event, item) => {
@@ -363,6 +365,68 @@ function setUpSession() {
       n.on('click', () => shell.showItemInFolder(file));
       n.show();
     });
+  });
+}
+
+/* ------------------------------------------------------------ screen share */
+
+/**
+ * Screen sharing in calls: Electron has no picker of its own on Windows, so FAITH shows one with a
+ * thumbnail of every screen and window, as Zoom does. Sharing a whole screen can carry its sound.
+ * FAITH's own windows stay excluded from capture, so protected lessons never leak through a share.
+ */
+function setUpScreenShare(ses) {
+  ses.setDisplayMediaRequestHandler((request, callback) => {
+    const origin = request.securityOrigin || (request.frame && request.frame.url) || '';
+    if (!isSameApp(origin)) return callback({});
+    desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: false })
+      .then((sources) => pickSource(sources.filter((s) => !s.name.startsWith('FAITH'))))
+      .then((chosen) => {
+        if (!chosen) return callback({});
+        const screenWide = chosen.id.startsWith('screen:');
+        callback({ video: chosen, ...(request.audioRequested && screenWide ? { audio: 'loopback' } : {}) });
+      })
+      .catch(() => callback({}));
+  });
+}
+
+function pickSource(sources) {
+  return new Promise((resolve) => {
+    if (sources.length === 0) return resolve(null);
+    const picker = new BrowserWindow({
+      width: 820,
+      height: 560,
+      parent: mainWindow || undefined,
+      modal: !!mainWindow,
+      resizable: false,
+      minimizable: false,
+      maximizable: false,
+      autoHideMenuBar: true,
+      title: 'Ekranni ulashish',
+      icon: ICON,
+      backgroundColor: '#000000',
+      webPreferences: { ...webPreferences, preload: path.join(__dirname, 'picker-preload.js') },
+    });
+    picker.setMenu(null);
+    let done = false;
+    const finish = (id) => {
+      if (done) return;
+      done = true;
+      ipcMain.removeListener('picker:choose', onChoose);
+      resolve(sources.find((s) => s.id === id) || null);
+      if (!picker.isDestroyed()) picker.close();
+    };
+    const onChoose = (event, id) => { if (event.sender === picker.webContents) finish(typeof id === 'string' ? id : null); };
+    ipcMain.on('picker:choose', onChoose);
+    picker.on('closed', () => finish(null));
+    picker.webContents.once('did-finish-load', () => {
+      picker.webContents.send('picker:sources', sources.map((s) => ({
+        id: s.id, name: s.name, screen: s.id.startsWith('screen:'), thumb: s.thumbnail.toDataURL(),
+      })));
+    });
+    picker.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    picker.webContents.on('will-navigate', (e) => e.preventDefault());
+    picker.loadFile(path.join(__dirname, 'picker.html'));
   });
 }
 
