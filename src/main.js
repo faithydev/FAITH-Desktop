@@ -206,6 +206,8 @@ function createMainWindow() {
   };
 
   const wc = mainWindow.webContents;
+  // Show at the first paint of the page rather than after every image and script has loaded.
+  mainWindow.once('ready-to-show', reveal);
   wc.once('did-finish-load', reveal);
   wc.on('did-fail-load', (_e, code, description, validatedURL, isMainFrame) => {
     // -3 is an aborted load (a newer navigation replaced it), not a failure.
