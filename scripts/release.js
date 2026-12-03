@@ -9,6 +9,8 @@
  * Steps: bump the version, build both .exe files, commit + tag + push this repo, create the GitHub
  * release with both files (GitHub CLI), then update the version and sizes on the website's
  * download page (../FAITH/apps/web/src/lib/desktop.ts) and push that one file.
+ * The release also carries latest.yml and the installer's blockmap: installed copies of FAITH
+ * read them to update themselves.
  */
 const { execFileSync, execSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -18,6 +20,7 @@ const root = path.join(__dirname, '..');
 const site = path.join(root, '..', 'FAITH');
 const siteFile = path.join(site, 'apps', 'web', 'src', 'lib', 'desktop.ts');
 const files = ['dist/FAITH-Setup-x64.exe', 'dist/FAITH-Portable-x64.exe'];
+const updateFiles = ['dist/latest.yml', 'dist/FAITH-Setup-x64.exe.blockmap'];
 
 const run = (cmd, args, opts = {}) => {
   console.log(`> ${cmd} ${args.join(' ')}`);
@@ -62,7 +65,11 @@ if (version !== pkg.version) {
 fs.rmSync(path.join(root, 'dist'), { recursive: true, force: true });
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
-run('npx', ['electron-builder', '--win', '--x64'], { env });
+run('npx', ['electron-builder', '--win', '--x64', '--publish', 'never'], { env });
+for (const f of updateFiles) {
+  if (!fs.existsSync(path.join(root, f))) throw new Error(`${f} is missing: installed copies could not update themselves.`);
+}
+const uploads = [...files, ...updateFiles];
 
 if (out('git', ['status', '--porcelain'])) {
   run('git', ['add', 'package.json', 'package-lock.json']);
@@ -75,11 +82,11 @@ run('git', ['push', 'origin', tag]);
 
 const exists = (() => { try { execFileSync(gh, ['release', 'view', tag], { cwd: root, stdio: 'ignore' }); return true; } catch { return false; } })();
 if (exists) {
-  run(gh, ['release', 'upload', tag, ...files, '--clobber']);
+  run(gh, ['release', 'upload', tag, ...uploads, '--clobber']);
   run(gh, ['release', 'edit', tag, '--draft=false', '--prerelease=false', '--latest']);
 } else {
-  run(gh, ['release', 'create', tag, ...files, '--title', `FAITH for Windows ${version}`, '--notes',
-    `FAITH for Windows ${version}.\n\n- FAITH-Setup-x64.exe: installer (Desktop and Start menu shortcuts)\n- FAITH-Portable-x64.exe: runs without installing\n\nWindows 10/11, 64-bit.`, '--latest']);
+  run(gh, ['release', 'create', tag, ...uploads, '--title', `FAITH for Windows ${version}`, '--notes',
+    `FAITH for Windows ${version}.\n\n- FAITH-Setup-x64.exe: installer (Desktop and Start menu shortcuts); installed copies update themselves\n- FAITH-Portable-x64.exe: runs without installing\n\nWindows 10/11, 64-bit.`, '--latest']);
 }
 
 if (fs.existsSync(siteFile)) {

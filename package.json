@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node scripts/run.js",
     "start:local": "node scripts/run.js --url=http://localhost:3100",
-    "check": "node --check src/main.js && node --check src/config.js && node --check scripts/run.js && node --check scripts/release.js",
+    "check": "node --check src/main.js && node --check src/config.js && node --check src/preload.js && node --check src/picker-preload.js && node --check scripts/run.js && node --check scripts/release.js",
     "dist": "electron-builder --win --x64",
     "dist:installer": "electron-builder --win nsis --x64",
     "dist:portable": "electron-builder --win portable --x64",
@@ -65,7 +65,17 @@
     "portable": {
       "artifactName": "FAITH-Portable-x64.${ext}"
     },
-    "publish": null
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "faithydev",
+        "repo": "FAITH-Desktop",
+        "releaseType": "release"
+      }
+    ]
   },
-  "repository": "https://github.com/faithydev/FAITH-Desktop"
+  "repository": "https://github.com/faithydev/FAITH-Desktop",
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  }
 }

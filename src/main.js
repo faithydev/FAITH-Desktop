@@ -3,7 +3,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const {
-  app, BrowserWindow, Menu, Notification, dialog, nativeTheme, screen, session, shell, clipboard, desktopCapturer, ipcMain,
+  app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, nativeTheme, net, screen, session, shell, clipboard, desktopCapturer, ipcMain,
 } = require('electron');
 const { resolveConfig } = require('./config');
 
@@ -11,11 +11,20 @@ const APP_ID = 'uz.faith.desktop';
 const ICON = path.join(__dirname, '..', 'assets', 'icon.png');
 const OFFLINE_PAGE = path.join(__dirname, 'offline.html');
 const SPLASH_PAGE = path.join(__dirname, 'splash.html');
+const PRELOAD = path.join(__dirname, 'preload.js');
+const RELEASES = 'https://github.com/faithydev/FAITH-Desktop/releases';
+/** Started by Windows at sign-in: wait in the tray until the person opens FAITH. */
+const START_HIDDEN = process.argv.includes('--hidden');
+/** The portable build runs from a temporary copy; this is the .exe the person actually has. */
+const EXE_PATH = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+const PORTABLE = !!process.env.PORTABLE_EXECUTABLE_DIR;
 const SHOW_DEADLINE_MS = 25_000; // a cold server start can take a while; never leave the user staring at the splash longer
 const SPLASH_MIN_MS = 700;
 
 app.setName('FAITH');
 app.setAppUserModelId(APP_ID);
+// Development runs and tests can use a profile of their own, apart from the installed app's sign-in.
+if (!app.isPackaged && process.env.FAITH_PROFILE_DIR) app.setPath('userData', process.env.FAITH_PROFILE_DIR);
 
 // Only one FAITH window set per computer; a second launch focuses the first.
 if (!app.requestSingleInstanceLock()) {
@@ -30,8 +39,13 @@ app.userAgentFallback = app.userAgentFallback
   .replace(/\sFAITH\/\S+/i, '');
 
 const config = resolveConfig(process.argv, process.env, app.getPath('userData'));
+/** FAITH opens like an app: on the person's account, or on sign-in when nobody is signed in yet. */
+const START_URL = new URL('/app', config.url).toString();
 let mainWindow = null;
 let splashWindow = null;
+let tray = null;
+let quitting = false;
+let updateReady = null; // the version downloaded and waiting to be installed
 
 /* ---------------------------------------------------------------- URL rules */
 
@@ -92,6 +106,32 @@ function saveWindowState(win) {
   } catch { /* the next run uses defaults */ }
 }
 
+const prefsPath = () => path.join(app.getPath('userData'), 'prefs.json');
+
+function readPrefs() {
+  try {
+    const p = JSON.parse(fs.readFileSync(prefsPath(), 'utf8'));
+    return p && typeof p === 'object' ? p : {};
+  } catch {
+    return {};
+  }
+}
+
+function writePrefs(patch) {
+  try { fs.writeFileSync(prefsPath(), JSON.stringify({ ...readPrefs(), ...patch })); } catch { /* not worth failing over */ }
+}
+
+/** Notifications from the app itself. Kept referenced until closed, or Windows may drop their click. */
+const liveNotes = new Set();
+function notify(title, body, onClick) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title, body, icon: ICON, silent: true });
+  liveNotes.add(n);
+  n.on('close', () => liveNotes.delete(n));
+  n.on('click', () => { liveNotes.delete(n); if (onClick) onClick(); });
+  n.show();
+}
+
 /* ------------------------------------------------------------------ windows */
 
 const webPreferences = {
@@ -147,19 +187,20 @@ function createMainWindow() {
     icon: ICON,
     backgroundColor: '#000000',
     autoHideMenuBar: true,
-    webPreferences,
+    webPreferences: { ...webPreferences, preload: PRELOAD },
   });
+  firstShowMaximized = !!state.maximized;
 
   let shown = false;
   const reveal = () => {
     if (shown || !mainWindow) return;
     shown = true;
+    // Started with Windows: load quietly and wait in the tray.
+    if (START_HIDDEN && !mainWindow.isVisible()) return;
     const wait = Math.max(0, SPLASH_MIN_MS - (Date.now() - startedAt));
     setTimeout(() => {
       if (!mainWindow) return;
-      if (state.maximized) mainWindow.maximize();
-      mainWindow.show();
-      mainWindow.focus();
+      showMain();
       if (splashWindow) splashWindow.close();
     }, wait);
   };
@@ -188,15 +229,53 @@ function createMainWindow() {
   const queueSave = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => mainWindow && saveWindowState(mainWindow), 400); };
   mainWindow.on('resize', queueSave);
   mainWindow.on('move', queueSave);
-  mainWindow.on('close', () => saveWindowState(mainWindow));
+  mainWindow.on('focus', () => mainWindow && mainWindow.flashFrame(false));
+  // The page asks the window, not the browser, whether FAITH is in front: hidden in the tray,
+  // minimised or behind other windows means a new message deserves a notification.
+  const tellForeground = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send('app:foreground', mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused());
+  };
+  for (const e of ['show', 'hide', 'focus', 'blur', 'minimize', 'restore']) mainWindow.on(e, tellForeground);
+  wc.on('did-finish-load', tellForeground);
+  // Shutting Windows down or signing out must never wait on FAITH.
+  mainWindow.on('query-session-end', () => { quitting = true; });
+  mainWindow.on('session-end', () => { quitting = true; });
+  mainWindow.on('close', (event) => {
+    saveWindowState(mainWindow);
+    // Closing hides FAITH to the tray, the way messengers do, so new messages and calls still reach you.
+    if (quitting || !tray) return;
+    event.preventDefault();
+    mainWindow.hide();
+    if (!readPrefs().trayHintShown) {
+      writePrefs({ trayHintShown: true });
+      notify('FAITH fonda ishlashda davom etadi', 'Yangi xabarlar kelsa shu yerdan bildiramiz. Butunlay yopish: soat yonidagi FAITH belgisi → Chiqish.', showMain);
+    }
+  });
   mainWindow.on('closed', () => { mainWindow = null; });
 
-  mainWindow.loadURL(config.url);
+  // A head start on the connection while the window is still being built.
+  session.defaultSession.preconnect({ url: config.origin, numSockets: 2 });
+  mainWindow.loadURL(START_URL);
+}
+
+let firstShowMaximized = false;
+
+/** Brings FAITH forward: from the tray, from behind other windows, or minimised. */
+function showMain() {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) {
+    if (firstShowMaximized) mainWindow.maximize();
+    firstShowMaximized = false;
+    mainWindow.show();
+  }
+  mainWindow.focus();
 }
 
 function showOffline(failedUrl, reason) {
   if (!mainWindow) return;
-  const target = isSameApp(failedUrl) ? failedUrl : config.url;
+  const target = isSameApp(failedUrl) ? failedUrl : START_URL;
   mainWindow.loadFile(OFFLINE_PAGE, { query: { url: target, reason: reason || '' } });
 }
 
@@ -278,11 +357,12 @@ function buildAppMenu() {
     {
       label: 'Fayl',
       submenu: [
-        { label: 'Bosh sahifa', accelerator: 'Alt+Home', click: withContents((wc) => wc.loadURL(config.url)) },
+        { label: 'Bosh sahifa', accelerator: 'Alt+Home', click: withContents((wc) => wc.loadURL(START_URL)) },
         { label: 'Joriy sahifani brauzerda ochish', click: withContents((wc) => isSameApp(wc.getURL()) && openExternal(wc.getURL())) },
         { label: 'Havolani nusxalash', accelerator: 'CmdOrCtrl+Shift+C', click: withContents((wc) => isSameApp(wc.getURL()) && clipboard.writeText(wc.getURL())) },
         { type: 'separator' },
-        { label: 'Chiqish', accelerator: 'Alt+F4', role: 'quit' },
+        { label: 'Oynani yopish', accelerator: 'CmdOrCtrl+W', click: withContents((_wc, w) => w.close()) },
+        { label: 'Chiqish', accelerator: 'CmdOrCtrl+Q', click: () => app.quit() },
       ],
     },
     {
@@ -323,6 +403,7 @@ function buildAppMenu() {
     {
       label: 'Yordam',
       submenu: [
+        { label: 'Yangilanishni tekshirish', visible: app.isPackaged, click: () => checkForUpdates(true) },
         {
           label: 'FAITH haqida',
           click: () => dialog.showMessageBox(focused() || undefined, {
@@ -430,21 +511,147 @@ function pickSource(sources) {
   });
 }
 
+/* -------------------------------------------------------------------- tray */
+
+function trayIcon() {
+  const base = nativeImage.createFromPath(ICON);
+  const icon = base.resize({ width: 16, height: 16, quality: 'best' });
+  icon.addRepresentation({ scaleFactor: 2, buffer: base.resize({ width: 32, height: 32, quality: 'best' }).toPNG() });
+  return icon;
+}
+
+function createTray() {
+  tray = new Tray(trayIcon());
+  tray.setToolTip('FAITH');
+  tray.on('click', showMain);
+  refreshTray();
+}
+
+const startsWithWindows = () => app.getLoginItemSettings({ path: EXE_PATH, args: ['--hidden'] }).openAtLogin;
+
+function refreshTray() {
+  if (!tray) return;
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'FAITH’ni ochish', click: showMain },
+    updateReady
+      ? { label: `Yangilash (${updateReady}) va qayta ochish`, click: installUpdate }
+      : { label: 'Yangilanishni tekshirish', enabled: app.isPackaged, click: () => checkForUpdates(true) },
+    { type: 'separator' },
+    {
+      label: 'Windows bilan birga ishga tushirish',
+      type: 'checkbox',
+      enabled: app.isPackaged,
+      checked: app.isPackaged && startsWithWindows(),
+      click: (item) => {
+        app.setLoginItemSettings({ openAtLogin: item.checked, path: EXE_PATH, args: ['--hidden'] });
+        refreshTray();
+      },
+    },
+    { type: 'separator' },
+    { label: 'Chiqish', click: () => app.quit() },
+  ]));
+}
+
+/* ----------------------------------------------------------------- updates */
+
+let updater = null;
+
+/**
+ * The installed app updates itself from GitHub Releases: it downloads a new version in the
+ * background and installs it the next time FAITH starts (or at once, from the notification).
+ * The portable .exe cannot replace itself, so it only says that a new version is out.
+ */
+function setUpUpdates() {
+  if (!app.isPackaged) return;
+  if (!PORTABLE) {
+    try {
+      ({ autoUpdater: updater } = require('electron-updater'));
+    } catch {
+      return;
+    }
+    updater.autoDownload = true;
+    updater.autoInstallOnAppQuit = true;
+    updater.on('update-downloaded', (info) => {
+      updateReady = info.version;
+      refreshTray();
+      notify('FAITH yangilandi', `${info.version} versiyasi tayyor: keyingi ochilishda o‘rnatiladi. Hozir o‘rnatish uchun bosing.`, installUpdate);
+    });
+    updater.on('error', () => { /* offline or GitHub busy: the next check tries again */ });
+  }
+  setTimeout(() => checkForUpdates(false), 15_000);
+  setInterval(() => checkForUpdates(false), 6 * 3_600_000).unref();
+}
+
+function newer(a, b) {
+  const x = String(a).split('.').map(Number);
+  const y = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i += 1) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+}
+
+function tell(message) {
+  dialog.showMessageBox(mainWindow && mainWindow.isVisible() ? mainWindow : undefined, { type: 'info', title: 'FAITH', message, icon: ICON });
+}
+
+async function checkForUpdates(manual) {
+  if (updateReady) {
+    if (manual) installUpdate();
+    return;
+  }
+  try {
+    if (updater) {
+      const found = await updater.checkForUpdates();
+      const version = found && found.updateInfo && found.updateInfo.version;
+      if (!manual) return;
+      if (version && newer(version, app.getVersion())) tell(`FAITH ${version} yuklanmoqda. Tayyor bo‘lgach xabar beramiz.`);
+      else tell(`Sizda eng so‘nggi versiya: ${app.getVersion()}`);
+      return;
+    }
+    const res = await net.fetch(`${RELEASES}/latest/download/latest.yml`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const m = /^version:\s*['"]?([\d.]+)/m.exec(await res.text());
+    if (m && newer(m[1], app.getVersion())) {
+      notify('Yangi versiya chiqdi', `FAITH ${m[1]} tayyor. Yuklab olish uchun bosing.`, () => openExternal(`${config.origin}/download`));
+    } else if (manual) {
+      tell(`Sizda eng so‘nggi versiya: ${app.getVersion()}`);
+    }
+  } catch {
+    if (manual) tell('Yangilanishni tekshirib bo‘lmadi. Internet aloqasini tekshirib, keyinroq urinib ko‘ring.');
+  }
+}
+
+function installUpdate() {
+  if (!updater || !updateReady) return;
+  quitting = true;
+  setImmediate(() => updater.quitAndInstall(true, true));
+}
+
+/* ------------------------------------------------- bridge to the FAITH page */
+
+// A new message while FAITH is in the background: flash the taskbar button until it is looked at.
+ipcMain.on('app:attention', (event) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) return;
+  if (!mainWindow.isFocused()) mainWindow.flashFrame(true);
+});
+// A click on that message's notification brings FAITH back, from the tray if need be.
+ipcMain.on('app:show', (event) => {
+  if (mainWindow && event.sender === mainWindow.webContents) showMain();
+});
+
 /* --------------------------------------------------------------- start up */
 
-app.on('second-instance', () => {
-  if (!mainWindow) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  if (!mainWindow.isVisible()) mainWindow.show();
-  mainWindow.focus();
-});
+app.on('before-quit', () => { quitting = true; });
+
+app.on('second-instance', () => showMain());
 
 app.whenReady().then(() => {
   nativeTheme.themeSource = 'dark'; // dark title bar to match FAITH's black
   setUpSession();
   buildAppMenu();
-  createSplash();
+  if (!START_HIDDEN) createSplash();
   createMainWindow();
+  createTray();
+  setUpUpdates();
 });
 
 app.on('window-all-closed', () => app.quit());
