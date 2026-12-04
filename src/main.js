@@ -149,7 +149,9 @@ const webPreferences = {
 
 // Screen protection: every FAITH window is excluded from screenshots, screen recording and screen sharing
 // (Windows shows it as an empty area to OBS, Game Bar, Snipping Tool, Zoom, Telegram and the like).
-app.on('browser-window-created', (_event, win) => win.setContentProtection(true));
+// Only a founder's account may capture FAITH, and FAITH's server says whose that is (see checkCapture).
+let captureAllowed = false;
+app.on('browser-window-created', (_event, win) => win.setContentProtection(!captureAllowed));
 
 function createSplash() {
   splashWindow = new BrowserWindow({
@@ -242,6 +244,7 @@ function createMainWindow() {
   };
   for (const e of ['show', 'hide', 'focus', 'blur', 'minimize', 'restore']) mainWindow.on(e, tellForeground);
   wc.on('did-finish-load', tellForeground);
+  wc.on('did-finish-load', checkCapture);
   // Shutting Windows down or signing out must never wait on FAITH.
   mainWindow.on('query-session-end', () => { quitting = true; });
   mainWindow.on('session-end', () => { quitting = true; });
@@ -523,6 +526,8 @@ function setUpSession() {
   });
   ses.setPermissionCheckHandler((_wc, permission, requestingOrigin) => isSameApp(requestingOrigin) && allowed.has(permission));
   setUpScreenShare(ses);
+  // Signing in or out changes who may capture.
+  ses.cookies.on('changed', (_event, cookie) => { if (cookie.name === SESSION_COOKIE) checkCapture(); });
 
   // Downloads (Excel exports, receipts, backups, purchased files): offer the Downloads folder, report when done.
   ses.on('will-download', (_event, item) => {
@@ -537,19 +542,54 @@ function setUpSession() {
   });
 }
 
+/* ------------------------------------------------------- who may capture */
+
+const SESSION_COOKIE = 'faith_session';
+/** A JavaScript world of its own inside FAITH's page: page scripts cannot reach into it. */
+const CAPTURE_WORLD = 1001;
+let captureTimer = null;
+
+/**
+ * Screenshots, screen recordings and shares of FAITH are for its founders alone. FAITH's server
+ * answers whether the signed-in account is one; the request runs from FAITH's own page, so it
+ * carries the session like any of the page's requests, but in a separate world, so no script on
+ * the page can answer in its place. Offline, signed out, on another site or on any error, every
+ * window stays protected.
+ */
+function checkCapture() {
+  clearTimeout(captureTimer);
+  captureTimer = setTimeout(async () => {
+    let allowed = false;
+    const wc = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
+    if (wc && isSameApp(wc.getURL())) {
+      try {
+        allowed = (await wc.executeJavaScriptInIsolatedWorld(CAPTURE_WORLD, [{
+          code: "fetch('/api/v1/protection/capture', { credentials: 'include', cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((b) => !!(b && b.allowed === true), () => false)",
+        }])) === true;
+      } catch {
+        allowed = false;
+      }
+    }
+    if (allowed === captureAllowed) return;
+    captureAllowed = allowed;
+    for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.setContentProtection(!allowed);
+  }, 300);
+}
+
 /* ------------------------------------------------------------ screen share */
 
 /**
  * Screen sharing in calls: Electron has no picker of its own on Windows, so FAITH shows one with a
  * thumbnail of every screen and window, as Zoom does. Sharing a whole screen can carry its sound.
- * FAITH's own windows stay excluded from capture, so protected lessons never leak through a share.
+ * FAITH's own windows stay excluded from capture, so protected lessons never leak through a share,
+ * except for a founder, who may share and record anything.
  */
 function setUpScreenShare(ses) {
   ses.setDisplayMediaRequestHandler((request, callback) => {
     const origin = request.securityOrigin || (request.frame && request.frame.url) || '';
     if (!isSameApp(origin)) return callback({});
     desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: false })
-      .then((sources) => pickSource(sources.filter((s) => !s.name.startsWith('FAITH'))))
+      .then((sources) => pickSource(sources.filter((s) => captureAllowed || !s.name.startsWith('FAITH'))))
       .then((chosen) => {
         if (!chosen) return callback({});
         const screenWide = chosen.id.startsWith('screen:');
