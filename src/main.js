@@ -21,7 +21,9 @@ const START_HIDDEN = process.argv.includes('--hidden');
 const EXE_PATH = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
 const PORTABLE = !!process.env.PORTABLE_EXECUTABLE_DIR;
 const SHOW_DEADLINE_MS = 25_000; // a cold server start can take a while; never leave the user staring at the splash longer
-const SPLASH_MIN_MS = 700;
+const SPLASH_MIN_MS = 450;
+/** faith://open?path=/app/... (from the website's "Open the FAITH app" button) opens that page here. */
+const PROTOCOL = 'faith';
 
 app.setName('FAITH');
 app.setAppUserModelId(APP_ID);
@@ -43,6 +45,25 @@ app.userAgentFallback = app.userAgentFallback
 const config = resolveConfig(process.argv, process.env, app.getPath('userData'));
 /** FAITH opens like an app: on the person's account, or on sign-in when nobody is signed in yet. */
 const START_URL = new URL('/app', config.url).toString();
+
+/** The FAITH page a faith:// link asks for, or null. Only paths on FAITH itself. */
+function pageFromLink(raw) {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== `${PROTOCOL}:` || u.hostname !== 'open') return null;
+    const p = u.searchParams.get('path') || '/app';
+    if (!p.startsWith('/') || p.startsWith('//') || p.includes('\\')) return null;
+    return new URL(p, config.origin).toString();
+  } catch {
+    return null;
+  }
+}
+const linkIn = (argv) => argv.map(pageFromLink).find(Boolean) || null;
+/** Started from a faith:// link: open that page first. */
+const FIRST_URL = linkIn(process.argv) || START_URL;
+
+// Windows opens FAITH for faith:// links (the installer registers it too; this covers the portable .exe).
+if (app.isPackaged) app.setAsDefaultProtocolClient(PROTOCOL, EXE_PATH, []);
 let mainWindow = null;
 let splashWindow = null;
 let tray = null;
@@ -143,6 +164,8 @@ const webPreferences = {
   webviewTag: false,
   spellcheck: false,
   backgroundThrottling: true,
+  // Keep compiled page scripts from the first run on, so every later start parses less JavaScript.
+  v8CacheOptions: 'bypassHeatCheck',
   // Developer tools could pull lesson video addresses out of the page; only development runs get them.
   devTools: !app.isPackaged,
 };
@@ -263,7 +286,8 @@ function createMainWindow() {
 
   // A head start on the connection while the window is still being built.
   session.defaultSession.preconnect({ url: config.origin, numSockets: 2 });
-  mainWindow.loadURL(START_URL);
+  // The app mark must be in place before the first request, or the site would offer FAITH's apps to FAITH itself.
+  appMarked.finally(() => { if (mainWindow) mainWindow.loadURL(FIRST_URL); });
 }
 
 let firstShowMaximized = false;
@@ -513,10 +537,32 @@ function buildAppMenu() {
 
 /* --------------------------------------------------------------- session */
 
+/**
+ * The website is for signing up and getting to know FAITH; the account itself opens in FAITH's apps.
+ * This cookie tells FAITH's site that it is talking to the Windows app. It lives in this app's own
+ * profile only, is out of reach of page scripts, and is put back if anything removes it.
+ */
+const APP_COOKIE = 'faith_app';
+let appMarked = Promise.resolve();
+
+function markAsApp(ses) {
+  return ses.cookies.set({
+    url: config.origin,
+    name: APP_COOKIE,
+    value: 'desktop',
+    path: '/',
+    httpOnly: true,
+    secure: config.origin.startsWith('https:'),
+    sameSite: 'lax',
+    expirationDate: Math.floor(Date.now() / 1000) + 400 * 86_400,
+  }).catch(() => { /* the site's /open page marks the app from its side as well */ });
+}
+
 function setUpSession() {
   const ses = session.defaultSession;
   ses.setUserAgent(app.userAgentFallback);
   ses.setSpellCheckerEnabled(false);
+  appMarked = markAsApp(ses);
 
   // Camera, microphone and screen are for calls, voice rooms and broadcasts, and only for FAITH itself.
   const allowed = new Set(['clipboard-sanitized-write', 'fullscreen', 'notifications', 'pointerLock', 'media', 'display-capture', 'speaker-selection']);
@@ -526,8 +572,12 @@ function setUpSession() {
   });
   ses.setPermissionCheckHandler((_wc, permission, requestingOrigin) => isSameApp(requestingOrigin) && allowed.has(permission));
   setUpScreenShare(ses);
-  // Signing in or out changes who may capture.
-  ses.cookies.on('changed', (_event, cookie) => { if (cookie.name === SESSION_COOKIE) checkCapture(); });
+  ses.cookies.on('changed', (_event, cookie, cause, removed) => {
+    // Signing in or out changes who may capture.
+    if (cookie.name === SESSION_COOKIE) checkCapture();
+    // Overwrites come from markAsApp itself; answering them would loop.
+    if (cookie.name === APP_COOKIE && removed && !String(cause).includes('overwrite')) markAsApp(ses);
+  });
 
   // Downloads (Excel exports, receipts, backups, purchased files): offer the Downloads folder, report when done.
   ses.on('will-download', (_event, item) => {
@@ -689,24 +739,27 @@ let updater = null;
  * background and installs it the next time FAITH starts (or at once, from the notification).
  * The portable .exe cannot replace itself, so it only says that a new version is out.
  */
+function loadUpdater() {
+  if (updater || PORTABLE || !app.isPackaged) return;
+  try {
+    ({ autoUpdater: updater } = require('electron-updater'));
+  } catch {
+    return;
+  }
+  updater.autoDownload = true;
+  updater.autoInstallOnAppQuit = true;
+  updater.on('update-downloaded', (info) => {
+    updateReady = info.version;
+    refreshTray();
+    notify('FAITH yangilandi', `${info.version} versiyasi tayyor: keyingi ochilishda o‘rnatiladi. Hozir o‘rnatish uchun bosing.`, installUpdate);
+  });
+  updater.on('error', () => { /* offline or GitHub busy: the next check tries again */ });
+}
+
 function setUpUpdates() {
   if (!app.isPackaged) return;
-  if (!PORTABLE) {
-    try {
-      ({ autoUpdater: updater } = require('electron-updater'));
-    } catch {
-      return;
-    }
-    updater.autoDownload = true;
-    updater.autoInstallOnAppQuit = true;
-    updater.on('update-downloaded', (info) => {
-      updateReady = info.version;
-      refreshTray();
-      notify('FAITH yangilandi', `${info.version} versiyasi tayyor: keyingi ochilishda o‘rnatiladi. Hozir o‘rnatish uchun bosing.`, installUpdate);
-    });
-    updater.on('error', () => { /* offline or GitHub busy: the next check tries again */ });
-  }
-  setTimeout(() => checkForUpdates(false), 15_000);
+  // The updater and its libraries load after start-up, not during it: the window comes first.
+  setTimeout(() => { loadUpdater(); checkForUpdates(false); }, 15_000);
   setInterval(() => checkForUpdates(false), 6 * 3_600_000).unref();
 }
 
@@ -726,6 +779,7 @@ async function checkForUpdates(manual) {
     if (manual) installUpdate();
     return;
   }
+  loadUpdater(); // a manual check in the first seconds comes before the scheduled load
   try {
     if (updater) {
       const found = await updater.checkForUpdates();
@@ -770,7 +824,12 @@ ipcMain.on('app:show', (event) => {
 
 app.on('before-quit', () => { quitting = true; });
 
-app.on('second-instance', () => showMain());
+// A second launch (from a shortcut or a faith:// link) comes to the FAITH already running.
+app.on('second-instance', (_event, argv) => {
+  const page = linkIn(argv);
+  if (page && mainWindow) mainWindow.loadURL(page);
+  showMain();
+});
 
 app.whenReady().then(() => {
   nativeTheme.themeSource = 'dark'; // dark title bar to match FAITH's black
