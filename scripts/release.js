@@ -93,8 +93,9 @@ if (fs.existsSync(siteFile)) {
   const before = fs.readFileSync(siteFile, 'utf8');
   const after = before
     .replace(/version: '[^']*'/, `version: '${version}'`)
-    .replace(/(installer: \{[^}]*size: )'[^']*'/, `$1'${mb(files[0])}'`)
-    .replace(/(portable: \{[^}]*size: )'[^']*'/, `$1'${mb(files[1])}'`);
+    // One line each, read to its end: the URL's `${releases}` holds a closing brace of its own.
+    .replace(/(installer: \{.*size: )'[^']*'/, `$1'${mb(files[0])}'`)
+    .replace(/(portable: \{.*size: )'[^']*'/, `$1'${mb(files[1])}'`);
   if (after !== before) {
     fs.writeFileSync(siteFile, after);
     const rel = path.relative(site, siteFile).split(path.sep).join('/');
