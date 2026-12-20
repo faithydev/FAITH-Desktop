@@ -21,6 +21,8 @@ const site = path.join(root, '..', 'FAITH');
 const siteFile = path.join(site, 'apps', 'web', 'src', 'lib', 'desktop.ts');
 const files = ['dist/FAITH-Setup-x64.exe', 'dist/FAITH-Portable-x64.exe'];
 const updateFiles = ['dist/latest.yml', 'dist/FAITH-Setup-x64.exe.blockmap'];
+/** FAITH Admin ships in the same release, with its own installer and update feed. */
+const adminFiles = ['dist-admin/FAITH-Admin-Setup-x64.exe', 'dist-admin/FAITH-Admin-Setup-x64.exe.blockmap', 'dist-admin/admin.yml'];
 
 const run = (cmd, args, opts = {}) => {
   console.log(`> ${cmd} ${args.join(' ')}`);
@@ -63,13 +65,15 @@ if (version !== pkg.version) {
 }
 
 fs.rmSync(path.join(root, 'dist'), { recursive: true, force: true });
+fs.rmSync(path.join(root, 'dist-admin'), { recursive: true, force: true });
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 run('npx', ['electron-builder', '--win', '--x64', '--publish', 'never'], { env });
-for (const f of updateFiles) {
+run('npx', ['electron-builder', '--win', '--x64', '--config', 'scripts/admin-config.js', '--publish', 'never'], { env });
+for (const f of [...updateFiles, ...adminFiles]) {
   if (!fs.existsSync(path.join(root, f))) throw new Error(`${f} is missing: installed copies could not update themselves.`);
 }
-const uploads = [...files, ...updateFiles];
+const uploads = [...files, ...updateFiles, ...adminFiles];
 
 if (out('git', ['status', '--porcelain'])) {
   run('git', ['add', 'package.json', 'package-lock.json']);
@@ -95,7 +99,9 @@ if (fs.existsSync(siteFile)) {
     .replace(/version: '[^']*'/, `version: '${version}'`)
     // One line each, read to its end: the URL's `${releases}` holds a closing brace of its own.
     .replace(/(installer: \{.*size: )'[^']*'/, `$1'${mb(files[0])}'`)
-    .replace(/(portable: \{.*size: )'[^']*'/, `$1'${mb(files[1])}'`);
+    .replace(/(portable: \{.*size: )'[^']*'/, `$1'${mb(files[1])}'`)
+    .replace(/(ADMIN_APP = \{\s*available: )(?:true|false)/, '$1true')
+    .replace(/(FAITH-Admin-Setup-x64\.exe`, size: )'[^']*'/, `$1'${mb(adminFiles[0])}'`);
   if (after !== before) {
     fs.writeFileSync(siteFile, after);
     const rel = path.relative(site, siteFile).split(path.sep).join('/');

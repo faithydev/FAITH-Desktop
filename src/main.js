@@ -9,7 +9,13 @@ const {
 } = require('electron');
 const { resolveConfig } = require('./config');
 
-const APP_ID = 'uz.faith.desktop';
+/**
+ * Two editions come from this code: FAITH, for everyone, and FAITH Admin, for the founder, staff and
+ * campuses. Admin opens on /console, which sends each person to what their login runs.
+ */
+const ADMIN = require('../package.json').edition === 'admin' || (!app.isPackaged && process.env.FAITH_EDITION === 'admin');
+const NAME = ADMIN ? 'FAITH Admin' : 'FAITH';
+const APP_ID = ADMIN ? 'uz.faith.admin' : 'uz.faith.desktop';
 const ICON = path.join(__dirname, '..', 'assets', 'icon.png');
 const OFFLINE_PAGE = path.join(__dirname, 'offline.html');
 const SPLASH_PAGE = path.join(__dirname, 'splash.html');
@@ -25,7 +31,7 @@ const SPLASH_MIN_MS = 450;
 /** faith://open?path=/app/... (from the website's "Open the FAITH app" button) opens that page here. */
 const PROTOCOL = 'faith';
 
-app.setName('FAITH');
+app.setName(NAME);
 app.setAppUserModelId(APP_ID);
 // Development runs and tests can use a profile of their own, apart from the installed app's sign-in.
 if (!app.isPackaged && process.env.FAITH_PROFILE_DIR) app.setPath('userData', process.env.FAITH_PROFILE_DIR);
@@ -40,11 +46,11 @@ if (!app.requestSingleInstanceLock()) {
 app.userAgentFallback = app.userAgentFallback
   .replace(/\sElectron\/\S+/i, '')
   .replace(/\sfaith-desktop\/\S+/i, '')
-  .replace(/\sFAITH\/\S+/i, '');
+  .replace(/\sFAITH(\s?Admin)?\/\S+/i, '');
 
 const config = resolveConfig(process.argv, process.env, app.getPath('userData'));
 /** FAITH opens like an app: on the person's account, or on sign-in when nobody is signed in yet. */
-const START_URL = new URL('/app', config.url).toString();
+const START_URL = new URL(ADMIN ? '/console' : '/app', config.url).toString();
 
 /** The FAITH page a faith:// link asks for, or null. Only paths on FAITH itself. */
 function pageFromLink(raw) {
@@ -63,7 +69,8 @@ const linkIn = (argv) => argv.map(pageFromLink).find(Boolean) || null;
 const FIRST_URL = linkIn(process.argv) || START_URL;
 
 // Windows opens FAITH for faith:// links (the installer registers it too; this covers the portable .exe).
-if (app.isPackaged) app.setAsDefaultProtocolClient(PROTOCOL, EXE_PATH, []);
+// The links belong to FAITH itself, not to the admin edition.
+if (app.isPackaged && !ADMIN) app.setAsDefaultProtocolClient(PROTOCOL, EXE_PATH, []);
 let mainWindow = null;
 let splashWindow = null;
 let tray = null;
@@ -190,7 +197,7 @@ function createSplash() {
     center: true,
     backgroundColor: '#000000',
     icon: ICON,
-    title: 'FAITH',
+    title: NAME,
     webPreferences,
   });
   splashWindow.once('ready-to-show', () => splashWindow && splashWindow.show());
@@ -210,7 +217,7 @@ function createMainWindow() {
     minWidth: 380,
     minHeight: 560,
     show: false,
-    title: 'FAITH',
+    title: NAME,
     icon: ICON,
     backgroundColor: '#000000',
     autoHideMenuBar: true,
@@ -520,11 +527,11 @@ function buildAppMenu() {
       submenu: [
         { label: 'Yangilanishni tekshirish', visible: app.isPackaged, click: () => checkForUpdates(true) },
         {
-          label: 'FAITH haqida',
+          label: `${NAME} haqida`,
           click: () => dialog.showMessageBox(focused() || undefined, {
             type: 'info',
-            title: 'FAITH haqida',
-            message: `FAITH ${app.getVersion()}`,
+            title: `${NAME} haqida`,
+            message: `${NAME} ${app.getVersion()}`,
             detail: `Manzil: ${config.url}\nElectron ${process.versions.electron} · Chromium ${process.versions.chrome}`,
             icon: ICON,
           }),
@@ -700,7 +707,7 @@ function trayIcon() {
 
 function createTray() {
   tray = new Tray(trayIcon());
-  tray.setToolTip('FAITH');
+  tray.setToolTip(NAME);
   tray.on('click', showMain);
   refreshTray();
 }
@@ -710,7 +717,7 @@ const startsWithWindows = () => app.getLoginItemSettings({ path: EXE_PATH, args:
 function refreshTray() {
   if (!tray) return;
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'FAITH’ni ochish', click: showMain },
+    { label: `${NAME}: ochish`, click: showMain },
     updateReady
       ? { label: `Yangilash (${updateReady}) va qayta ochish`, click: installUpdate }
       : { label: 'Yangilanishni tekshirish', enabled: app.isPackaged, click: () => checkForUpdates(true) },
@@ -746,12 +753,14 @@ function loadUpdater() {
   } catch {
     return;
   }
+  // Each edition follows its own update feed in the shared releases: latest.yml or admin.yml.
+  if (ADMIN) { updater.channel = 'admin'; updater.allowDowngrade = false; }
   updater.autoDownload = true;
   updater.autoInstallOnAppQuit = true;
   updater.on('update-downloaded', (info) => {
     updateReady = info.version;
     refreshTray();
-    notify('FAITH yangilandi', `${info.version} versiyasi tayyor: keyingi ochilishda o‘rnatiladi. Hozir o‘rnatish uchun bosing.`, installUpdate);
+    notify(`${NAME} yangilandi`, `${info.version} versiyasi tayyor: keyingi ochilishda o‘rnatiladi. Hozir o‘rnatish uchun bosing.`, installUpdate);
   });
   updater.on('error', () => { /* offline or GitHub busy: the next check tries again */ });
 }
@@ -771,7 +780,7 @@ function newer(a, b) {
 }
 
 function tell(message) {
-  dialog.showMessageBox(mainWindow && mainWindow.isVisible() ? mainWindow : undefined, { type: 'info', title: 'FAITH', message, icon: ICON });
+  dialog.showMessageBox(mainWindow && mainWindow.isVisible() ? mainWindow : undefined, { type: 'info', title: NAME, message, icon: ICON });
 }
 
 async function checkForUpdates(manual) {
