@@ -1,7 +1,7 @@
 # FAITH — Windows ilovasi
 
 FAITH platformasining kompyuter (Windows) ilovasi. U jonli saytni
-(https://faith-platform-green.vercel.app) alohida oynada ochadi. Shuning uchun
+(https://faithagency.uz) alohida oynada ochadi. Shuning uchun
 saytda nima yangilansa, ilovada ham shu zahoti ko'rinadi. Ilovani qayta
 o'rnatish kerak emas.
 

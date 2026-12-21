@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 /** The live FAITH web app. The desktop app is a window onto it, so it never runs its own copy. */
-const DEFAULT_URL = 'https://faith-platform-green.vercel.app';
+const DEFAULT_URL = 'https://faithagency.uz';
 
 /**
  * Hosts that may load inside the FAITH window besides the app itself:
