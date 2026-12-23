@@ -75,7 +75,7 @@
     "publish": [
       {
         "provider": "github",
-        "owner": "faithydev",
+        "owner": "fayzziyoxabib-alt",
         "repo": "FAITH-Desktop",
         "releaseType": "release"
       }
@@ -98,7 +98,7 @@
       }
     ]
   },
-  "repository": "https://github.com/faithydev/FAITH-Desktop",
+  "repository": "https://github.com/fayzziyoxabib-alt/FAITH-Desktop",
   "dependencies": {
     "electron-updater": "6.8.11"
   }

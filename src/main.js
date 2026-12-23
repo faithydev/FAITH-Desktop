@@ -20,7 +20,7 @@ const ICON = path.join(__dirname, '..', 'assets', 'icon.png');
 const OFFLINE_PAGE = path.join(__dirname, 'offline.html');
 const SPLASH_PAGE = path.join(__dirname, 'splash.html');
 const PRELOAD = path.join(__dirname, 'preload.js');
-const RELEASES = 'https://github.com/faithydev/FAITH-Desktop/releases';
+const RELEASES = 'https://github.com/fayzziyoxabib-alt/FAITH-Desktop/releases';
 /** Started by Windows at sign-in: wait in the tray until the person opens FAITH. */
 const START_HIDDEN = process.argv.includes('--hidden');
 /** The portable build runs from a temporary copy; this is the .exe the person actually has. */

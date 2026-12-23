@@ -111,4 +111,4 @@ if (fs.existsSync(siteFile)) {
   }
 }
 
-console.log(`\nDone: ${tag} is live at https://github.com/faithydev/FAITH-Desktop/releases/tag/${tag}`);
+console.log(`\nDone: ${tag} is live at https://github.com/fayzziyoxabib-alt/FAITH-Desktop/releases/tag/${tag}`);
